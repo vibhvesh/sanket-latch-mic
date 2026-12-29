@@ -92,7 +92,7 @@ export class Transcripts {
       }
       const tr = li.querySelector('.tx-trans');
       const translation = String(c.translation || '').trim();
-      tr.textContent = translation && translation !== text ? translation : '';
+      tr.textContent = translation && !isSameContent(text, translation) ? translation : '';
       frag.appendChild(li);
     }
     this.listEl.replaceChildren(frag);
@@ -103,4 +103,29 @@ function fmtTime(v) {
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return '';
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+
+// Hide the translation when it is just the original repeated (same script or mostly the same words).
+function scriptOf(str) {
+  const counts = { deva: 0, latin: 0, other: 0 };
+  for (const ch of str) {
+    if (/[\u0900-\u097F]/.test(ch)) counts.deva++;
+    else if (/[A-Za-z]/.test(ch)) counts.latin++;
+    else if (/\p{L}/u.test(ch)) counts.other++;
+  }
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
+  return top[1] ? top[0] : 'none';
+}
+function words(str) {
+  return new Set(String(str).toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean));
+}
+export function isSameContent(a, b) {
+  if (!a || !b) return false;
+  if (a.trim() === b.trim()) return true;
+  if (scriptOf(a) === scriptOf(b) && scriptOf(a) !== 'latin') return true;
+  const wa = words(a), wb = words(b);
+  if (!wa.size || !wb.size) return false;
+  let common = 0; for (const w of wa) if (wb.has(w)) common++;
+  return common / Math.min(wa.size, wb.size) >= 0.6;
 }
