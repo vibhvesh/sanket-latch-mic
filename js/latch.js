@@ -36,6 +36,10 @@ export class Latch {
     this.pendingSaves = [];
     this.requesting = false;
     this.ending = null;
+    this.voiceGate = false;     // latch mode: mute the outgoing track while near-silent
+    this.gateTimer = null;
+    this.onTransmit = null;
+    this.onMicStream = null;   // callback(stream|null) so the player can refuse to play the local mic     // callback(active) so the page can hard-mute playback
     this.bindSocket();
   }
 
@@ -84,13 +88,17 @@ export class Latch {
     this.latched = true;
     this.mode = mode;
     this.latchedAt = Date.now();
+    if (this.onTransmit) this.onTransmit(true);
     this.setState('requesting', 'Opening microphone…');
     try {
       const stream = await this.sender.openMic(mode === 'latch' && this.latchPlainMic);
       this.meter.start(stream);
+      if (this.onMicStream) this.onMicStream(stream);
+      if (mode === 'latch' && this.voiceGate) this.startGate(stream);
     } catch (e) {
       log('mic error', e.name, e.message);
       this.latched = false; this.mode = null;
+      if (this.onTransmit) this.onTransmit(false);
       this.setState('idle', e.name === 'NotAllowedError' ? 'Microphone permission denied.' : 'Could not open the microphone.');
       return;
     }
@@ -98,6 +106,31 @@ export class Latch {
     await this.requestFloor();
   }
   latchOn() { return this.start('latch'); }
+
+  // Voice gate: while latched, the outgoing mic track is disabled during near-silence and
+  // re-enabled as soon as sound is detected (with a short hangover so word ends are kept).
+  startGate(stream) {
+    this.stopGate();
+    const track = stream.getAudioTracks()[0];
+    if (!track) return;
+    const OPEN = 0.06, HANG_MS = 700;
+    let lastLoud = Date.now(); // start open
+    track.enabled = true;
+    this.gateTimer = setInterval(() => {
+      const lvl = this.meter.level || 0;
+      const now = Date.now();
+      if (lvl >= OPEN) lastLoud = now;
+      const open = now - lastLoud < HANG_MS;
+      if (track.enabled !== open) { track.enabled = open; log('voice gate', open ? 'open' : 'closed (silence)'); }
+    }, 50);
+    this.gateTrack = track;
+  }
+  stopGate() {
+    if (this.gateTimer) clearInterval(this.gateTimer);
+    this.gateTimer = null;
+    if (this.gateTrack) { try { this.gateTrack.enabled = true; } catch (e) {} }
+    this.gateTrack = null;
+  }
 
   async stop(reason = 'unlatched') {
     if (!this.latched && !this.segment) return;
@@ -107,9 +140,12 @@ export class Latch {
     this.setState('releasing', 'Stopping…');
     await this.endSegment(reason);
     this.sender.stopAll();
+    if (this.onMicStream) this.onMicStream(null);
     this.meter.stopMeter();
     await Promise.allSettled(this.pendingSaves);
     this.mode = null;
+    this.stopGate();
+    if (this.onTransmit) this.onTransmit(false);
     let msg = 'Stopped.';
     if (reason === 'auto') msg = 'Latch auto-released after the time limit.';
     else if (mode === 'ptt') msg = 'Ready. Hold PTT to talk, or tap Latch Mic.';

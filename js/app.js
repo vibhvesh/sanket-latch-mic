@@ -4,6 +4,11 @@ import { RELAY, DEFAULT_CHANNEL, DEFAULT_MAX_MINUTES, TOKEN_KEY, USER_KEY } from
 import { login, me, findRoom, joinRoomRest, resolveChannel, roomDetail } from './api.js';
 const FALLBACK_ROOM_ID = 'RM-HLQW';
 import { Latch } from './latch.js';
+import { Player } from './player.js';
+
+// Channel: ?room=NAME or ?channel=NAME (or a room id like RM-HLQW). Default VIRTUAL.
+const _params = new URLSearchParams(location.search);
+const WANTED_CHANNEL = (_params.get('room') || _params.get('channel') || DEFAULT_CHANNEL).trim() || DEFAULT_CHANNEL;
 import { attachLog, log, getLog } from './log.js';
 
 const $ = (id) => document.getElementById(id);
@@ -15,10 +20,11 @@ const ui = {
   latchBtn: $('latchBtn'), latchLabel: $('latchLabel'), latchIcon: $('latchIcon'), meterFill: $('meterFill'),
   elapsed: $('elapsed'), segment: $('segment'), clipsSaved: $('clipsSaved'), statusMsg: $('statusMsg'),
   maxMinutes: $('maxMinutes'), hearSpeaker: $('hearSpeaker'), log: $('log'),
+  speakerBtn: $('speakerBtn'), playbackState: $('playbackState'), voiceGate: $('voiceGate'),
 };
 attachLog(ui.log);
 
-const app = { token: '', user: null, socket: null, room: null, latch: null, joined: false, speaker: null, wakeLock: null, ticker: null, pttHeld: false };
+const app = { token: '', user: null, socket: null, room: null, latch: null, joined: false, speaker: null, wakeLock: null, ticker: null, pttHeld: false, player: null, speakerOn: true };
 window.latchMic = app; // for debugging / automated tests
 app.getLog = getLog;
 
@@ -62,6 +68,26 @@ function renderLatch(s) {
   ui.clipsSaved.textContent = String(s.clipsSaved);
   if (s.message) setStatus(s.message, s.state === 'busy' ? 'busy' : '');
   updateSpeakerInfo();
+  renderPlayback();
+}
+
+function renderPlayback() {
+  const p = app.player;
+  if (!ui.playbackState) return;
+  if (!p) { ui.playbackState.textContent = ''; return; }
+  const ps = p.snapshot();
+  let text;
+  if (!ps.enabled) text = 'Speaker off';
+  else if (ps.hardMuted) text = 'Speaker muted while transmitting';
+  else if (ps.fallback) text = 'Speaker on (playing saved clips: live audio unavailable)';
+  else if (ps.audible) text = 'Speaker on, playing channel audio';
+  else text = 'Speaker on';
+  ui.playbackState.textContent = text;
+  if (ui.speakerBtn) {
+    ui.speakerBtn.textContent = ps.enabled ? '🔊' : '🔇';
+    ui.speakerBtn.setAttribute('aria-pressed', ps.enabled ? 'true' : 'false');
+    ui.speakerBtn.title = ps.enabled ? 'Speaker on' : 'Speaker off';
+  }
 }
 
 function updateSpeakerInfo() {
@@ -128,22 +154,23 @@ ui.logoutBtn.addEventListener('click', async () => {
 function disconnect() {
   clearInterval(app.ticker);
   if (app.socket) { try { app.socket.disconnect(); } catch (e) {} }
-  app.socket = null; app.latch = null; app.joined = false;
+  if (app.player) { try { app.player.stopAll(); } catch (e) {} }
+  app.socket = null; app.latch = null; app.player = null; app.joined = false;
 }
 
-// ---------- channel (VIRTUAL only) ----------
+// ---------- channel (default VIRTUAL, or ?room= / ?channel=) ----------
 async function connectChannel() {
   ui.pttBtn.disabled = true; ui.latchBtn.disabled = true;
   ui.channelState.textContent = 'Joining…';
   ui.channelState.className = 'pill';
   try {
-    let room = await findRoom(app.token, DEFAULT_CHANNEL);
+    let room = await findRoom(app.token, WANTED_CHANNEL);
     if (!room) {
-      const r = await resolveChannel(app.token, DEFAULT_CHANNEL) || await resolveChannel(app.token, FALLBACK_ROOM_ID);
+      const r = await resolveChannel(app.token, WANTED_CHANNEL) || (WANTED_CHANNEL.toUpperCase() === DEFAULT_CHANNEL ? await resolveChannel(app.token, FALLBACK_ROOM_ID) : null);
       if (r && r.roomId) room = (await roomDetail(app.token, r.roomId)) || r;
     }
-    if (!room) room = await roomDetail(app.token, FALLBACK_ROOM_ID);
-    if (!room) throw new Error('Channel ' + DEFAULT_CHANNEL + ' was not found for this account.');
+    if (!room && WANTED_CHANNEL.toUpperCase() === DEFAULT_CHANNEL) room = await roomDetail(app.token, FALLBACK_ROOM_ID);
+    if (!room) throw new Error('Channel ' + WANTED_CHANNEL + ' was not found for this account.');
     app.room = room;
     ui.channelName.textContent = room.roomName || DEFAULT_CHANNEL;
     ui.channelId.textContent = room.roomId;
@@ -160,7 +187,7 @@ async function connectChannel() {
         let why = e.message || 'join refused';
         if (app.room.accessType === 'invitation') why = 'This channel is invitation-only for this account.';
         else if (app.room.hasPassword) why = 'This channel needs a password, which this page does not ask for.';
-        throw new Error('Could not join ' + DEFAULT_CHANNEL + ': ' + why);
+        throw new Error('Could not join ' + WANTED_CHANNEL + ': ' + why);
       }
     }
   } catch (err) {
@@ -180,7 +207,7 @@ function openSocket() {
     ui.connDot.className = 'dot warn';
     try {
       const ack = await socket.timeout(5000).emitWithAck('room:join', { roomId: app.room.roomId });
-      if (!ack || !ack.ok) throw new Error('Could not join ' + DEFAULT_CHANNEL + ': ' + ((ack && (ack.message || ack.reason)) || 'the channel refused this account.'));
+      if (!ack || !ack.ok) throw new Error('Could not join ' + WANTED_CHANNEL + ': ' + ((ack && (ack.message || ack.reason)) || 'the channel refused this account.'));
       app.joined = true;
       if (ack.self && ack.self.userId && app.user) app.user.userId = ack.self.userId;
       if (ack.room && ack.room.maxPttSeconds) app.room.maxPttSeconds = ack.room.maxPttSeconds;
@@ -190,12 +217,22 @@ function openSocket() {
       ui.channelState.className = 'pill ok';
       ui.pttBtn.disabled = false; ui.latchBtn.disabled = false;
       log('room joined', app.room.roomId, 'maxPttSeconds', app.room.maxPttSeconds);
+      if (!app.player) {
+        app.player = new Player({ socket, roomId: app.room.roomId, token: app.token, selfUserId: app.user && app.user.userId, onChange: renderPlayback });
+        app.player.setEnabled(app.speakerOn);
+      }
+      app.player.selfUserId = (app.user && app.user.userId) || app.player.selfUserId;
+      if (ack.iceServers) app.player.setIceServers(ack.iceServers);
       if (!app.latch) {
         app.latch = new Latch({
           socket, token: app.token, room: app.room, selfId: app.user && app.user.userId,
           onChange: renderLatch,
           onLevel: (v) => { ui.meterFill.style.width = Math.round(v * 100) + '%'; },
         });
+        // Hard mute playback from the moment latch/PTT engages until it is fully released.
+        app.latch.onTransmit = (active) => { if (app.player) app.player.setHardMute(active); };
+        app.latch.onMicStream = (stream) => { if (app.player) app.player.setLocalStream(stream); };
+        app.latch.voiceGate = Boolean(ui.voiceGate && ui.voiceGate.checked);
         renderLatch(app.latch.snapshot());
       } else {
         app.latch.selfId = app.user && app.user.userId;
@@ -225,6 +262,16 @@ function openSocket() {
   clearInterval(app.ticker);
   app.ticker = setInterval(tick, 250);
 }
+
+// Browsers allow audio playback only after a user gesture.
+window.addEventListener('pointerdown', () => { if (app.player) app.player.unlock(); }, { capture: true });
+
+if (ui.speakerBtn) ui.speakerBtn.addEventListener('click', () => {
+  app.speakerOn = !app.speakerOn;
+  if (app.player) app.player.setEnabled(app.speakerOn);
+  renderPlayback();
+});
+if (ui.voiceGate) ui.voiceGate.addEventListener('change', () => { if (app.latch) app.latch.voiceGate = ui.voiceGate.checked; });
 
 // ---------- big PTT: press and hold ----------
 async function pttDown(e) {

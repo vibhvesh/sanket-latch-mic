@@ -54,3 +54,7 @@ summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .check { display: flex; gap: 8px; align-items: flex-start; }
 .check input { margin-top: 3px; }
 .log { max-height: 220px; overflow: auto; font-size: 11px; background: #070c16; padding: 8px; border-radius: 8px; white-space: pre-wrap; }
+
+.spk { width: 40px; height: 40px; border-radius: 50%; border: 1px solid #2a3a5a; background: #16213a; font-size: 20px; cursor: pointer; }
+.spk[aria-pressed=false] { opacity: .7; }
+.tip { margin: 10px 2px 0; font-size: 13px; color: #ffd27a; line-height: 1.35; }

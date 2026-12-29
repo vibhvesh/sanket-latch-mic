@@ -48,8 +48,15 @@
           </div>
           <div id="channelState" class="pill">Joining…</div>
         </div>
-        <div id="speakerInfo" class="muted small"></div>
+        <div class="row between">
+          <div id="speakerInfo" class="muted small"></div>
+          <div class="row">
+            <span id="playbackState" class="muted small"></span>
+            <button id="speakerBtn" class="spk" aria-pressed="true" title="Speaker on">🔊</button>
+          </div>
+        </div>
       </div>
+      <p class="tip">Using this on the same phone? Close the Sanket/Relay app or leave VIRTUAL there while latched, or it will echo.</p>
 
       <div class="ptt-area">
         <button id="pttBtn" class="ptt" disabled>
@@ -77,7 +84,8 @@
           <input id="maxMinutes" type="number" min="1" max="120" step="1" value="10" />
         </label>
         <label class="check"><input id="hearSpeaker" type="checkbox" checked /> Latch Mic hears the phone's own speaker (echo cancellation / noise suppression / auto gain off). PTT always uses normal mic processing.</label>
-        <p class="muted small">Incoming channel audio is never played on this page, so there is no echo loop.</p>
+        <label class="check"><input id="voiceGate" type="checkbox" /> Voice gate in Latch mode: send silence while nothing is heard (cuts near-silent audio)</label>
+        <p class="muted small">While you are latched or holding PTT, this page mutes its own channel playback, so it cannot echo.</p>
       </details>
 
       <details class="settings">

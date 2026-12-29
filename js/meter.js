@@ -4,6 +4,7 @@ export class Meter {
   start(stream) {
     this.stopMeter();
     this.peak = 0;
+    this.level = 0;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC || !stream) return;
     const ctx = new AC();
@@ -19,6 +20,7 @@ export class Meter {
       let sum = 0;
       for (const v of data) { const s = (v - 128) / 128; sum += s * s; }
       const level = Math.min(1, Math.sqrt(sum / data.length) * 4);
+      this.level = level;
       if (level > this.peak) this.peak = level;
       this.onLevel(level);
       raf = requestAnimationFrame(tick);
