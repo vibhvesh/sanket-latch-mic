@@ -5,6 +5,7 @@ import { login, me, findRoom, joinRoomRest, resolveChannel, roomDetail } from '.
 const FALLBACK_ROOM_ID = 'RM-HLQW';
 import { Latch } from './latch.js';
 import { Player } from './player.js';
+import { Transcripts } from './transcripts.js';
 
 // Channel: ?room=NAME or ?channel=NAME (or a room id like RM-HLQW). Default VIRTUAL.
 const _params = new URLSearchParams(location.search);
@@ -20,11 +21,11 @@ const ui = {
   latchBtn: $('latchBtn'), latchLabel: $('latchLabel'), latchIcon: $('latchIcon'), meterFill: $('meterFill'),
   elapsed: $('elapsed'), segment: $('segment'), clipsSaved: $('clipsSaved'), statusMsg: $('statusMsg'),
   maxMinutes: $('maxMinutes'), hearSpeaker: $('hearSpeaker'), log: $('log'),
-  speakerBtn: $('speakerBtn'), playbackState: $('playbackState'), voiceGate: $('voiceGate'),
+  txList: $('txList'), txState: $('txState'), speakerBtn: $('speakerBtn'), playbackState: $('playbackState'), voiceGate: $('voiceGate'),
 };
 attachLog(ui.log);
 
-const app = { token: '', user: null, socket: null, room: null, latch: null, joined: false, speaker: null, wakeLock: null, ticker: null, pttHeld: false, player: null, speakerOn: true };
+const app = { token: '', user: null, socket: null, room: null, latch: null, joined: false, speaker: null, wakeLock: null, ticker: null, pttHeld: false, transcripts: null, player: null, speakerOn: true };
 window.latchMic = app; // for debugging / automated tests
 app.getLog = getLog;
 
@@ -155,6 +156,7 @@ function disconnect() {
   clearInterval(app.ticker);
   if (app.socket) { try { app.socket.disconnect(); } catch (e) {} }
   if (app.player) { try { app.player.stopAll(); } catch (e) {} }
+  if (app.transcripts) { app.transcripts.stop(); app.transcripts = null; }
   app.socket = null; app.latch = null; app.player = null; app.joined = false;
 }
 
@@ -217,6 +219,10 @@ function openSocket() {
       ui.channelState.className = 'pill ok';
       ui.pttBtn.disabled = false; ui.latchBtn.disabled = false;
       log('room joined', app.room.roomId, 'maxPttSeconds', app.room.maxPttSeconds);
+      if (!app.transcripts) {
+        app.transcripts = new Transcripts({ socket, roomId: app.room.roomId, token: app.token, listEl: ui.txList, stateEl: ui.txState });
+      }
+      app.transcripts.start();
       if (!app.player) {
         app.player = new Player({ socket, roomId: app.room.roomId, token: app.token, selfUserId: app.user && app.user.userId, onChange: renderPlayback });
         app.player.setEnabled(app.speakerOn);

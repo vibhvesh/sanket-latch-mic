@@ -58,3 +58,14 @@ summary { cursor: pointer; color: var(--muted); font-size: 14px; }
 .spk { width: 40px; height: 40px; border-radius: 50%; border: 1px solid #2a3a5a; background: #16213a; font-size: 20px; cursor: pointer; }
 .spk[aria-pressed=false] { opacity: .7; }
 .tip { margin: 10px 2px 0; font-size: 13px; color: #ffd27a; line-height: 1.35; }
+
+.transcripts { margin-top: 14px; border-top: 1px solid #22304d; padding-top: 10px; }
+.transcripts h2 { font-size: 16px; margin: 0; }
+.tx-list { list-style: none; margin: 8px 0 0; padding: 0; max-height: 50vh; overflow-y: auto; }
+.tx-item { background: #0e1729; border-radius: 10px; padding: 8px 10px; margin-bottom: 6px; }
+.tx-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.tx-user { font-weight: 700; color: #9fc5ff; }
+.tx-text { margin-top: 3px; font-size: 15px; line-height: 1.35; white-space: pre-wrap; }
+.tx-text.pending { color: var(--warn); font-style: italic; }
+.tx-trans { margin-top: 3px; font-size: 13px; line-height: 1.35; }
+.tx-empty { padding: 8px 2px; font-size: 14px; }
