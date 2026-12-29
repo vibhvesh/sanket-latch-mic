@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b1220" />
+  <meta name="robots" content="noindex" />
+  <title>Sanket PTT — Latch Mic</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="top">
+      <h1>Sanket PTT</h1>
+      <span id="connDot" class="dot" title="connection"></span>
+    </header>
+
+    <!-- Login -->
+    <section id="loginView" class="card">
+      <p class="muted">Sign in with your Sanket PTT relay account.</p>
+      <form id="loginForm" autocomplete="on">
+        <label>Email or username
+          <input id="loginId" name="username" type="text" autocomplete="username" autocapitalize="none" required />
+        </label>
+        <label>Password
+          <input id="loginPw" name="password" type="password" autocomplete="current-password" required />
+        </label>
+        <button type="submit" id="loginBtn" class="btn primary">Sign in</button>
+        <p id="loginErr" class="err" role="alert"></p>
+      </form>
+    </section>
+
+    <!-- Channel + PTT -->
+    <section id="mainView" class="card hidden">
+      <div class="row between">
+        <div>
+          <div class="muted small">Signed in as</div>
+          <div id="whoami" class="strong"></div>
+        </div>
+        <button id="logoutBtn" class="btn ghost small-btn">Sign out</button>
+      </div>
+
+      <div class="channel">
+        <div class="row between">
+          <div>
+            <div class="muted small">Channel</div>
+            <div><span id="channelName" class="strong chan">VIRTUAL</span> <span id="channelId" class="muted small"></span></div>
+          </div>
+          <div id="channelState" class="pill">Joining…</div>
+        </div>
+        <div id="speakerInfo" class="muted small"></div>
+      </div>
+
+      <div class="ptt-area">
+        <button id="pttBtn" class="ptt" disabled>
+          <span class="ptt-icon">🎙</span>
+          <span id="pttLabel" class="ptt-label">PUSH TO TALK</span>
+          <span id="pttSub" class="ptt-sub">Hold to talk</span>
+        </button>
+        <button id="latchBtn" class="latch-small" aria-pressed="false" disabled title="Latch Mic">
+          <span class="lock" id="latchIcon">🔓</span>
+          <span id="latchLabel">Latch<br/>Mic</span>
+        </button>
+      </div>
+
+      <div class="meter" aria-label="Mic level"><div id="meterFill" class="meter-fill"></div></div>
+      <div class="stats">
+        <div><div class="muted small" id="elapsedLabel">Elapsed</div><div id="elapsed" class="strong mono">00:00</div></div>
+        <div><div class="muted small">This segment</div><div id="segment" class="strong mono">—</div></div>
+        <div><div class="muted small">Saved clips</div><div id="clipsSaved" class="strong mono">0</div></div>
+      </div>
+      <p id="statusMsg" class="status" role="status"></p>
+
+      <details class="settings">
+        <summary>Settings</summary>
+        <label class="inline">Latch auto-release after (minutes)
+          <input id="maxMinutes" type="number" min="1" max="120" step="1" value="10" />
+        </label>
+        <label class="check"><input id="hearSpeaker" type="checkbox" checked /> Latch Mic hears the phone's own speaker (echo cancellation / noise suppression / auto gain off). PTT always uses normal mic processing.</label>
+        <p class="muted small">Incoming channel audio is never played on this page, so there is no echo loop.</p>
+      </details>
+
+      <details class="settings">
+        <summary>Debug log</summary>
+        <pre id="log" class="log"></pre>
+      </details>
+    </section>
+  </main>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
