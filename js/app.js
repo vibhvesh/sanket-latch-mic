@@ -18,7 +18,7 @@ const ui = {
   loginErr: $('loginErr'), loginBtn: $('loginBtn'), logoutBtn: $('logoutBtn'), whoami: $('whoami'), connDot: $('connDot'),
   channelName: $('channelName'), channelId: $('channelId'), channelState: $('channelState'), speakerInfo: $('speakerInfo'),
   pttBtn: $('pttBtn'), pttLabel: $('pttLabel'), pttSub: $('pttSub'),
-  latchBtn: $('latchBtn'), latchLabel: $('latchLabel'), latchIcon: $('latchIcon'), meterFill: $('meterFill'),
+  latchBtn: $('latchBtn'), unlatchBtn: $('unlatchBtn'), latchLabel: $('latchLabel'), latchIcon: $('latchIcon'), meterFill: $('meterFill'),
   elapsed: $('elapsed'), segment: $('segment'), clipsSaved: $('clipsSaved'), statusMsg: $('statusMsg'),
   maxMinutes: $('maxMinutes'), hearSpeaker: $('hearSpeaker'), log: $('log'),
   txList: $('txList'), txState: $('txState'), speakerBtn: $('speakerBtn'), playbackState: $('playbackState'), voiceGate: $('voiceGate'),
@@ -45,6 +45,10 @@ function renderLatch(s) {
   lb.classList.toggle('waiting', latchOn && s.state !== 'listening');
   lb.setAttribute('aria-pressed', latchOn ? 'true' : 'false');
   ui.latchIcon.textContent = latchOn ? '🔒' : '🔓';
+  if (ui.unlatchBtn) {
+    const showUnlatch = Boolean(s.latched || s.stopping || s.segmentStartedAt || ['requesting', 'busy', 'listening', 'releasing'].includes(s.state));
+    ui.unlatchBtn.classList.toggle('hidden', !showUnlatch);
+  }
   ui.latchLabel.innerHTML = latchOn ? (s.state === 'listening' ? 'Listening' : (s.state === 'busy' ? 'Busy…' : 'Latched')) : 'Latch<br/>Mic';
 
   ptt.classList.toggle('talking', pttOn && s.state === 'listening');
@@ -312,20 +316,56 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { if (e.code === 'Space') { e.preventDefault(); pttUp(); } });
 
 // ---------- small Latch Mic: tap to lock on/off ----------
+function notifyNativeStopped() {
+  // Tell the Android wrapper (if any) that the user stopped, so it stops its background engine
+  // and never re-latches the page after an unlock.
+  try { if (window.SanketNative && window.SanketNative.userStopped) window.SanketNative.userStopped(); } catch (e) {}
+}
+
+let lastToggleReleaseAt = 0;
 ui.latchBtn.addEventListener('click', async () => {
   const l = app.latch;
   if (!l) return;
+  if (!l.latched && lastToggleReleaseAt && Date.now() - lastToggleReleaseAt < 1200) {
+    // A quick second tap after releasing (for example while the channel was busy and stopping was instant)
+    // is the rest of a double tap, not a request to start transmitting again.
+    log('latch tap ignored right after release');
+    return;
+  }
+  if (l.stopping) {
+    // Still finishing the previous stop (saving the clip). Ignore: never turn this tap into a new latch.
+    log('latch tap ignored while stopping');
+    return;
+  }
   if (l.latched && l.mode === 'latch') {
+    lastToggleReleaseAt = Date.now();
+    notifyNativeStopped();
     await l.stop('unlatched');
     releaseWakeLock();
   } else if (l.latched && l.mode === 'ptt') {
     setStatus('Release PTT before using Latch Mic.');
+  } else if (l.latched) {
+    // Inconsistent state (latched but no mode): treat the tap as a stop.
+    notifyNativeStopped();
+    await l.unlatch('unlatched');
+    releaseWakeLock();
   } else {
     acquireWakeLock();
     // hearSpeaker setting: plain mic mode unless the user unticked it
     l.latchPlainMic = ui.hearSpeaker.checked;
     await l.start('latch');
   }
+});
+
+// ---------- UNLATCH: hard stop, works in any state, idempotent ----------
+if (ui.unlatchBtn) ui.unlatchBtn.addEventListener('click', async () => {
+  notifyNativeStopped();
+  lastToggleReleaseAt = Date.now();
+  const l = app.latch;
+  if (!l) return;
+  app.pttHeld = false;
+  await l.unlatch('unlatch-button');
+  releaseWakeLock();
 });
 
 // Don't leave the floor held if the page is closed.

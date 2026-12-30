@@ -36,6 +36,11 @@ export class Latch {
     this.pendingSaves = [];
     this.requesting = false;
     this.ending = null;
+    this.stopping = false;     // true while stop()/unlatch() is running (clip save may take seconds)
+    this.stopPromise = null;
+    this.opSeq = 0;            // incremented by every start and every stop; a finishing stop never clobbers a newer start
+    this.cancelSeq = 0;         // incremented by every hard unlatch; cancels starts queued behind a stop
+    this.heldTokens = new Set(); // floor tokens granted to us and not yet released
     this.voiceGate = false;     // latch mode: mute the outgoing track while near-silent
     this.gateTimer = null;
     this.onTransmit = null;
@@ -46,7 +51,7 @@ export class Latch {
   snapshot() {
     return {
       latched: this.latched, mode: this.mode, state: this.state, message: this.message, latchedAt: this.latchedAt,
-      segmentStartedAt: this.segment ? this.segment.startedAt : 0, clipsSaved: this.clipsSaved,
+      segmentStartedAt: this.segment ? this.segment.startedAt : 0, clipsSaved: this.clipsSaved, stopping: this.stopping,
       clipsFailed: this.clipsFailed, segments: this.segments, peers: this.sender.peerStates(),
     };
   }
@@ -85,24 +90,54 @@ export class Latch {
   // Start transmitting. mode 'latch' = plain mic (hear phone speaker), 'ptt' = normal mic processing.
   async start(mode) {
     if (this.latched) return;
+    if (this.stopping && this.stopPromise) {
+      // A previous stop is still finishing (saving its clip). Wait for it instead of racing it.
+      const cancel = this.cancelSeq;
+      try { await this.stopPromise; } catch (e) {}
+      if (this.latched || cancel !== this.cancelSeq) return;
+    }
+    this.opSeq += 1;
+    const seq = this.opSeq;
     this.latched = true;
     this.mode = mode;
     this.latchedAt = Date.now();
     if (this.onTransmit) this.onTransmit(true);
     this.setState('requesting', 'Opening microphone…');
+    let stream;
     try {
-      const stream = await this.sender.openMic(mode === 'latch' && this.latchPlainMic);
-      this.meter.start(stream);
-      if (this.onMicStream) this.onMicStream(stream);
-      if (mode === 'latch' && this.voiceGate) this.startGate(stream);
+      stream = await this.sender.openMic(mode === 'latch' && this.latchPlainMic);
     } catch (e) {
       log('mic error', e.name, e.message);
+      if (seq !== this.opSeq) {
+        if (this.latched || this.stopping) return;
+        // The user already stopped while the microphone was opening; stay idle.
+        if (this.state === 'idle') return;
+      }
       this.latched = false; this.mode = null;
       if (this.onTransmit) this.onTransmit(false);
       this.setState('idle', e.name === 'NotAllowedError' ? 'Microphone permission denied.' : 'Could not open the microphone.');
       return;
     }
-    if (!this.latched) { this.sender.closeMic(); this.meter.stopMeter(); return; }
+    if (!this.latched || seq !== this.opSeq) {
+      // Stopped while the microphone was opening: release the stream that arrived late.
+      if (this.sender.stream === stream) {
+        this.sender.closeMic(); this.meter.stopMeter();
+        if (this.onMicStream) this.onMicStream(null);
+      } else {
+        stream.getTracks().forEach((t) => t.stop());
+      }
+      return;
+    }
+    try {
+      this.meter.start(stream);
+      if (this.onMicStream) this.onMicStream(stream);
+      if (mode === 'latch' && this.voiceGate) this.startGate(stream);
+    } catch (e) {
+      log('mic error', e.name, e.message);
+      await this.stop('mic-error');
+      this.setState('idle', 'Could not open the microphone.');
+      return;
+    }
     await this.requestFloor();
   }
   latchOn() { return this.start('latch'); }
@@ -132,25 +167,95 @@ export class Latch {
     this.gateTrack = null;
   }
 
+  // Stop transmitting and release the floor. Safe to call repeatedly.
+  // While it runs, `stopping` is true and taps on Latch Mic cannot start a new latch (see app.js),
+  // and start() waits for it, so a slow clip save can never leave latched=true with the floor held.
   async stop(reason = 'unlatched') {
-    if (!this.latched && !this.segment) return;
+    if (this.stopping && this.stopPromise) {
+      this.latched = false;
+      clearTimeout(this.retryTimer);
+      return this.stopPromise;
+    }
+    if (!this.latched && !this.segment && !this.requesting && this.heldTokens.size === 0) {
+      if (this.mode !== null || (this.state !== 'idle')) { this.mode = null; this.setState('idle', this.message); }
+      return;
+    }
+    this.opSeq += 1;
+    const seq = this.opSeq;
+    this.stopping = true;
+    const p = this._stop(reason, seq);
+    this.stopPromise = p;
+    try { await p; } finally {
+      if (this.stopPromise === p) { this.stopPromise = null; this.stopping = false; }
+    }
+  }
+
+  async _stop(reason, seq) {
     const mode = this.mode;
     this.latched = false;
     clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     this.setState('releasing', 'Stopping…');
-    await this.endSegment(reason);
-    this.sender.stopAll();
-    if (this.onMicStream) this.onMicStream(null);
-    this.meter.stopMeter();
-    await Promise.allSettled(this.pendingSaves);
+    try {
+      await this.endSegment(reason);
+      // Release any token granted by an in-flight request that completed without a segment.
+      for (const tok of Array.from(this.heldTokens)) await this.releaseToken(tok);
+      this.sender.stopAll();
+      if (this.onMicStream) this.onMicStream(null);
+      this.meter.stopMeter();
+      this.sender.closeMic();
+      // Clip saves continue in the background; don't let a slow upload keep the latch "stopping" forever.
+      await Promise.race([
+        Promise.allSettled(this.pendingSaves),
+        new Promise((r) => setTimeout(r, 15000)),
+      ]);
+    } catch (e) {
+      log('stop error', e && e.message);
+    }
+    if (this.opSeq !== seq) { log('stop finished after a newer start/stop; leaving state alone'); return; }
+    this.latched = false;
     this.mode = null;
     this.stopGate();
     if (this.onTransmit) this.onTransmit(false);
     let msg = 'Stopped.';
     if (reason === 'auto') msg = 'Latch auto-released after the time limit.';
     else if (mode === 'ptt') msg = 'Ready. Hold PTT to talk, or tap Latch Mic.';
+    this.stopping = false;
     this.setState('idle', msg);
   }
+
+  // Hard stop (UNLATCH button): works in any state, idempotent.
+  async unlatch(reason = 'unlatch') {
+    this.cancelSeq += 1;
+    this.latched = false;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    log('unlatch', reason);
+    const stopping = this.stop(reason);
+    const seq = this.opSeq;
+    await stopping;
+    // A newer session started after this stop finished is not ours to tear down.
+    if (this.latched && this.opSeq !== seq) return;
+    if (this.stopping) return;
+    // Belt and braces: make sure nothing is left held.
+    if (this.segment) await this.endSegment(reason);
+    if (this.latched) return;
+    for (const tok of Array.from(this.heldTokens)) {
+      await this.releaseToken(tok);
+      if (this.latched) return;
+    }
+    if (this.stopping) return;
+    this.latched = false;
+    this.mode = null;
+    this.stopGate();
+    this.sender.stopAll();
+    this.sender.closeMic();
+    this.meter.stopMeter();
+    if (this.onMicStream) this.onMicStream(null);
+    if (this.onTransmit) this.onTransmit(false);
+    if (this.state !== 'idle') this.setState('idle', 'Stopped.');
+  }
+
   latchOff(reason) { return this.stop(reason); }
 
   scheduleRetry(message) {
@@ -190,6 +295,7 @@ export class Latch {
       return;
     }
     this.floorToken = result.token || '';
+    if (this.floorToken) this.heldTokens.add(this.floorToken);
     const stream = this.sender.stream;
     if (!stream) { await this.releaseToken(this.floorToken); return; }
     const capture = startVoiceCapture(stream);
@@ -212,6 +318,7 @@ export class Latch {
 
   async releaseToken(tok) {
     if (!tok) return;
+    this.heldTokens.delete(tok);
     try {
       const r = await this.socket.timeout(4000).emitWithAck('ptt:release', { roomId: this.room.roomId, token: tok });
       log('ptt:release', r || {});
@@ -235,6 +342,7 @@ export class Latch {
     const pending = seg.capture.stop();
     this.sender.stopSending();
     if (reason !== 'revoked' && reason !== 'lost' && reason !== 'ended') await this.releaseToken(seg.floorToken);
+    else this.heldTokens.delete(seg.floorToken);
     this.floorToken = '';
     log('segment end', reason);
     const durationMs = Date.now() - seg.startedAt;
