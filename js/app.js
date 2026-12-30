@@ -49,7 +49,7 @@ function renderLatch(s) {
     const showUnlatch = Boolean(s.latched || s.stopping || s.segmentStartedAt || ['requesting', 'busy', 'listening', 'releasing'].includes(s.state));
     ui.unlatchBtn.classList.toggle('hidden', !showUnlatch);
   }
-  ui.latchLabel.innerHTML = latchOn ? (s.state === 'listening' ? 'Listening' : (s.state === 'busy' ? 'Busy…' : 'Latched')) : 'Latch<br/>Mic';
+  ui.latchLabel.innerHTML = latchOn ? (s.state === 'listening' ? 'Listening' : (s.state === 'busy' ? 'Busy…' : 'Latched')) : (s.stopping ? 'Stopping…' : 'Latch<br/>Mic');
 
   ptt.classList.toggle('talking', pttOn && s.state === 'listening');
   ptt.classList.toggle('waiting', pttOn && s.state !== 'listening');
@@ -323,6 +323,7 @@ function notifyNativeStopped() {
 }
 
 let lastToggleReleaseAt = 0;
+let queuedLatchStart = 0;
 ui.latchBtn.addEventListener('click', async () => {
   const l = app.latch;
   if (!l) return;
@@ -333,12 +334,33 @@ ui.latchBtn.addEventListener('click', async () => {
     return;
   }
   if (l.stopping) {
-    // Still finishing the previous stop (saving the clip). Ignore: never turn this tap into a new latch.
-    log('latch tap ignored while stopping');
+    // Still finishing the previous stop. Never turn this tap into an immediate new latch (release race),
+    // but if the latch is off (e.g. after a PTT release) remember the tap and start once the stop
+    // completes, unless UNLATCH is tapped meanwhile.
+    if (!l.latched && !(lastToggleReleaseAt && Date.now() - lastToggleReleaseAt < 1200)) {
+      queuedLatchStart = (queuedLatchStart || 0) + 1;
+      const q = queuedLatchStart;
+      log('latch tap queued until stopping finishes');
+      setStatus('Stopping… starting Latch Mic right after.');
+      const pending = l.stopPromise;
+      (async () => {
+        try { if (pending) await pending; } catch (e) {}
+        for (let i = 0; i < 40 && l.stopping; i++) await new Promise((r) => setTimeout(r, 50));
+        if (queuedLatchStart !== q) return;
+        queuedLatchStart = 0;
+        if (l.latched || l.stopping) return;
+        acquireWakeLock();
+        l.latchPlainMic = ui.hearSpeaker.checked;
+        await l.start('latch');
+      })();
+    } else {
+      log('latch tap ignored while stopping');
+    }
     return;
   }
   if (l.latched && l.mode === 'latch') {
     lastToggleReleaseAt = Date.now();
+    queuedLatchStart = 0;
     notifyNativeStopped();
     await l.stop('unlatched');
     releaseWakeLock();
@@ -361,6 +383,7 @@ ui.latchBtn.addEventListener('click', async () => {
 if (ui.unlatchBtn) ui.unlatchBtn.addEventListener('click', async () => {
   notifyNativeStopped();
   lastToggleReleaseAt = Date.now();
+  queuedLatchStart = 0;
   const l = app.latch;
   if (!l) return;
   app.pttHeld = false;
